@@ -1,0 +1,72 @@
+# Scenarios this SDK is expected to fail until preemptive token refresh lands.
+# One id per line; the comment above each group is the reason.
+
+# No token_refresh_ratio setting on CredentialConfiguration, so the adapter cannot create the client.
+ratio-below-range-rejected
+ratio-above-range-rejected
+ratio-not-a-number-rejected
+ratio-0.5-accepted
+ratio-0.9-accepted
+refresh-point-ratio-0.5
+refresh-point-ratio-0.85-capped-at-0.9
+refresh-point-ratio-0.9-no-jitter
+refresh-retry-at-half-remaining-time
+no-refresh-retry-inside-cutoff
+due-refresh-retry-skipped-when-call-arrives-inside-cutoff
+first-refresh-inside-cutoff-still-starts
+cutoff-above-15s-for-longer-tokens
+cutoff-below-60s-for-shorter-tokens
+
+# No background refresh: the token is replaced inside the call that finds it expiring, and the call waits.
+refresh-point-default-ratio
+refresh-due-call-uses-current-token-without-waiting
+calls-after-refresh-use-new-token
+concurrent-calls-at-refresh-point-make-one-request
+failed-background-refresh-fails-no-call
+background-token-request-is-retried
+same-token-returned-at-refresh-is-stored
+calls-after-expiry-join-running-refresh
+calls-after-expiry-get-running-refresh-error
+short-token-gets-no-refresh-retry
+streamed-call-refresh-due-does-not-wait
+raw-request-refresh-due-does-not-wait
+
+# Expiry is lifetime minus 300s minus up to 300s of jitter, so a token shorter than 10 minutes
+# may be discarded on arrival and every call then requests a new one.
+buffer-30s-token-used-until-expiry
+buffer-half-lifetime-token-used-until-expiry
+fractional-expiry-token-used-until-expiry
+expiry-counts-from-response-receipt
+no-token-request-before-refresh-point
+fractional-age-guard-keeps-token
+early-token-kept-until-accepted
+401-within-age-guard-is-returned
+401-within-age-guard-60s-token
+streamed-401-within-age-guard-is-returned
+403-keeps-token
+
+# No 401 resend: a 401 goes straight to the caller and the token stays cached.
+401-past-age-guard-resends-invalid-claims
+401-past-age-guard-resends-forbidden-code
+second-401-goes-to-caller
+fractional-age-guard-discards-token
+age-guard-is-at-most-5-minutes
+streamed-401-past-age-guard-resends
+raw-request-401-resent-with-max-retry-0
+raw-streamed-401-past-age-guard-resends
+
+# An error response whose body is not JSON (such as an empty 401) fails with a JSON decode
+# error and no HTTP status; there is also no 401 resend.
+api-token-401-not-resent
+401-past-age-guard-resends-empty-body
+401-past-age-guard-resends-www-authenticate
+401-resent-with-max-retry-0
+401-resend-keeps-request-retries
+new-token-kept-after-second-401
+parallel-401s-share-one-exchange
+
+# A failed exchange is not shared: each waiting call makes its own token request.
+concurrent-calls-without-token-share-failure
+
+# No timeout on a token request attempt beyond the 300s default request timeout.
+token-attempt-timeout-ends-exchange
