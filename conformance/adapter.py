@@ -34,6 +34,7 @@ CAPABILITIES = [
     "streamed_list_objects",
     "raw_request",
     "raw_request_streamed",
+    "read_metric",
     "timeout",
 ]
 
@@ -54,9 +55,60 @@ CREDENTIALS_KEYS = {
     "client_id",
     "client_secret",
     "scopes",
+    "token_refresh_ratio",
 }
 # Per-call overrides every operation accepts.
 TARGET_KEYS = {"store_id", "authorization_model_id"}
+
+
+# The SDK records metrics through the process-wide OpenTelemetry meter, and its
+# only attribute that tells clients apart is the OAuth client id, which every
+# scenario shares. So read_metric reports a counter's change since the client
+# was created: exact when one scenario runs at a time, as the telemetry
+# scenarios have to be run.
+_metric_reader = None
+
+
+def install_metric_reader():
+    global _metric_reader
+    from opentelemetry import metrics
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    _metric_reader = InMemoryMetricReader()
+    metrics.set_meter_provider(MeterProvider(metric_readers=[_metric_reader]))
+
+
+def counter_total(name):
+    """The sum of a counter over all its attribute sets, 0 if never recorded."""
+    data = _metric_reader.get_metrics_data() if _metric_reader else None
+    total = 0
+    for resource in getattr(data, "resource_metrics", None) or []:
+        for scope in resource.scope_metrics:
+            for metric in scope.metrics:
+                if metric.name == name:
+                    total += sum(p.value for p in metric.data.data_points)
+    return total
+
+
+class MetricBaseline:
+    """Counter totals when a client was created, read lazily per name."""
+
+    def __init__(self):
+        self.snapshot = {
+            name: counter_total(name)
+            for name in (
+                "fga-client.credentials.request",
+                "fga-client.credentials.request.failed",
+            )
+        }
+
+    def read(self, args):
+        check_keys("args", args, {"name"})
+        name = args["name"]
+        if name not in self.snapshot:
+            raise Unsupported(f"unsupported metric {name}")
+        return {"value": counter_total(name) - self.snapshot[name]}
 
 
 class Unsupported(Exception):
@@ -67,6 +119,15 @@ def check_keys(what, given, allowed):
     unknown = sorted(set(given) - allowed)
     if unknown:
         raise Unsupported(f"unsupported {what}: {', '.join(unknown)}")
+
+
+def ratio_kwargs(creds):
+    """token_refresh_ratio, passed only when set. JSON can't hold NaN, so the
+    harness sends it as the string "NaN"."""
+    if "token_refresh_ratio" not in creds:
+        return {}
+    value = creds["token_refresh_ratio"]
+    return {"token_refresh_ratio": float("nan") if value == "NaN" else value}
 
 
 async def new_client(cfg):
@@ -86,6 +147,7 @@ async def new_client(cfg):
                 client_id=creds.get("client_id"),
                 client_secret=creds.get("client_secret"),
                 scopes=creds.get("scopes"),
+                **ratio_kwargs(creds),
             ),
         )
     retry_params = None
@@ -227,6 +289,7 @@ class Adapter:
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
         self.clients = {}
+        self.baselines = {}
 
     def submit(self, coro):
         """Runs a coroutine on the event loop and waits for its result."""
@@ -242,6 +305,7 @@ class Adapter:
         with self.lock:
             client_id = str(next(self.ids))
             self.clients[client_id] = fga
+            self.baselines[client_id] = MetricBaseline()
         return {"id": client_id}
 
     def call(self, client_id, op_name, request):
@@ -249,6 +313,9 @@ class Adapter:
             fga = self.clients.get(client_id)
         if fga is None:
             raise LookupError(f"unknown client {client_id}")
+        if op_name == "read_metric":
+            check_keys("request", request, {"args", "timeout_ms"})
+            return {"result": self.baselines[client_id].read(request.get("args") or {})}
         op = OPERATIONS.get(op_name)
         if op is None:
             raise Unsupported(f"unsupported operation {op_name}")
@@ -280,6 +347,7 @@ class Adapter:
     def delete(self, client_id):
         with self.lock:
             fga = self.clients.pop(client_id, None)
+            self.baselines.pop(client_id, None)
         if fga is not None:
             self.submit(fga.close())
         return {}
@@ -359,6 +427,7 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    install_metric_reader()
     Handler.adapter = Adapter()
     Server(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 

@@ -4,5 +4,5 @@
 set -e
 export PYTHONDONTWRITEBYTECODE=1
 [ -x .venv/bin/python ] || uv venv -q --python 3.12 .venv
-uv pip install -q --python .venv/bin/python -e ..
+uv pip install -q --python .venv/bin/python -e .. opentelemetry-sdk
 exec .venv/bin/python adapter.py
