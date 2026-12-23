@@ -1,7 +1,7 @@
 # Scenarios this SDK is expected to fail until preemptive token refresh lands.
 # One id per line; the comment above each group is the reason.
 
-# No token_refresh_ratio setting on CredentialConfiguration, so the adapter cannot create the client.
+# No token_refresh_ratio setting on CredentialConfiguration, so the adapter rejects the key.
 ratio-below-range-rejected
 ratio-above-range-rejected
 ratio-not-a-number-rejected
@@ -70,3 +70,14 @@ concurrent-calls-without-token-share-failure
 
 # No timeout on a token request attempt beyond the 300s default request timeout.
 token-attempt-timeout-ends-exchange
+
+# No fga-client.credentials.request.failed counter.
+failed-exchange-counted-once
+
+# No background refresh, and no failed-exchange counter.
+failed-background-refresh-counted
+
+# read_metric counts by OAuth client id, and every scenario uses test-client,
+# so a full run also counts the exchanges of scenarios running alongside it.
+# Passes when run on its own.
+retried-exchange-counted-as-success
