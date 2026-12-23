@@ -6,6 +6,7 @@ that loop. Only the SDK's public API is used.
 """
 
 import asyncio
+import inspect
 import itertools
 import json
 import os
@@ -61,11 +62,11 @@ CREDENTIALS_KEYS = {
 TARGET_KEYS = {"store_id", "authorization_model_id"}
 
 
-# The SDK records metrics through the process-wide OpenTelemetry meter, and its
-# only attribute that tells clients apart is the OAuth client id, which every
-# scenario shares. So read_metric reports a counter's change since the client
-# was created: exact when one scenario runs at a time, as the telemetry
-# scenarios have to be run.
+# The SDK records metrics through the process-wide OpenTelemetry meter. The
+# only attribute that tells clients apart is the OAuth client id, so
+# read_metric counts the points for the client's id, as the change since the
+# client was created. Scenarios that share a client id and run at the same
+# time count each other's exchanges.
 _metric_reader = None
 
 
@@ -79,24 +80,32 @@ def install_metric_reader():
     metrics.set_meter_provider(MeterProvider(metric_readers=[_metric_reader]))
 
 
-def counter_total(name):
-    """The sum of a counter over all its attribute sets, 0 if never recorded."""
+CLIENT_ID_ATTRIBUTE = "fga-client.request.client_id"
+
+
+def counter_total(name, client_id):
+    """The sum of a counter for one OAuth client id, 0 if never recorded."""
     data = _metric_reader.get_metrics_data() if _metric_reader else None
     total = 0
     for resource in getattr(data, "resource_metrics", None) or []:
         for scope in resource.scope_metrics:
             for metric in scope.metrics:
                 if metric.name == name:
-                    total += sum(p.value for p in metric.data.data_points)
+                    total += sum(
+                        p.value
+                        for p in metric.data.data_points
+                        if p.attributes.get(CLIENT_ID_ATTRIBUTE) == client_id
+                    )
     return total
 
 
 class MetricBaseline:
-    """Counter totals when a client was created, read lazily per name."""
+    """Counter totals for a client's OAuth client id when it was created."""
 
-    def __init__(self):
+    def __init__(self, cfg):
+        self.client_id = (cfg.get("credentials") or {}).get("client_id")
         self.snapshot = {
-            name: counter_total(name)
+            name: counter_total(name, self.client_id)
             for name in (
                 "fga-client.credentials.request",
                 "fga-client.credentials.request.failed",
@@ -108,7 +117,7 @@ class MetricBaseline:
         name = args["name"]
         if name not in self.snapshot:
             raise Unsupported(f"unsupported metric {name}")
-        return {"value": counter_total(name) - self.snapshot[name]}
+        return {"value": counter_total(name, self.client_id) - self.snapshot[name]}
 
 
 class Unsupported(Exception):
@@ -126,6 +135,9 @@ def ratio_kwargs(creds):
     harness sends it as the string "NaN"."""
     if "token_refresh_ratio" not in creds:
         return {}
+    params = inspect.signature(CredentialConfiguration.__init__).parameters
+    if "token_refresh_ratio" not in params:
+        raise Unsupported("this SDK version has no token_refresh_ratio")
     value = creds["token_refresh_ratio"]
     return {"token_refresh_ratio": float("nan") if value == "NaN" else value}
 
@@ -305,7 +317,7 @@ class Adapter:
         with self.lock:
             client_id = str(next(self.ids))
             self.clients[client_id] = fga
-            self.baselines[client_id] = MetricBaseline()
+            self.baselines[client_id] = MetricBaseline(cfg)
         return {"id": client_id}
 
     def call(self, client_id, op_name, request):

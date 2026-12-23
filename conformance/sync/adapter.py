@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import adapter as shared  # noqa: E402
@@ -170,7 +171,7 @@ class Adapter:
         with self.lock:
             client_id = str(next(self.ids))
             self.clients[client_id] = fga
-            self.baselines[client_id] = shared.MetricBaseline()
+            self.baselines[client_id] = shared.MetricBaseline(cfg)
         return {"id": client_id}
 
     def call(self, client_id, op_name, request):
